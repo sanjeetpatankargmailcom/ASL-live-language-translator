@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ASL Flashcard Translator</title>
+    
+    <!-- MediaPipe Dependencies -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --primary: #2563eb;
+            --accent: #f59e0b;
+            --bg: #0f172a;
+            --surface: #1e293b;
+            --text: #f8fafc;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--bg);
+            color: var(--text);
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .header {
+            text-align: center;
+            padding: 20px;
+            width: 100%;
+            background: var(--surface);
+            box-shadow: 0 4px 6px -1px rgba(0,0,0,0.3);
+        }
+
+        .main-container {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 20px;
+            padding: 20px;
+            width: 95%;
+            max-width: 1200px;
+        }
+
+        @media (min-width: 1024px) {
+            .main-container { grid-template-columns: 2fr 1.2fr; }
+        }
+
+        /* Camera Section */
+        .video-box {
+            position: relative;
+            background: #000;
+            border-radius: 12px;
+            overflow: hidden;
+            aspect-ratio: 4/3;
+            box-shadow: 0 10px 15px -3px rgba(0,0,0,0.5);
+        }
+
+        #input_video { display: none; }
+        #output_canvas {
+            width: 100%;
+            height: 100%;
+            transform: scaleX(-1); /* Mirror view */
+        }
+
+        .gesture-badge {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(37, 99, 235, 0.9);
+            padding: 10px 20px;
+            border-radius: 50px;
+            font-weight: bold;
+            font-size: 1.2rem;
+            border: 2px solid white;
+        }
+
+        /* Output Section */
+        .output-box {
+            background: var(--surface);
+            border-radius: 12px;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+
+        .label { font-size: 0.8rem; text-transform: uppercase; color: #94a3b8; letter-spacing: 0.1em; }
+
+        #sentence-area {
+            background: var(--bg);
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 15px;
+            font-size: 1.5rem;
+            min-height: 150px;
+            line-height: 1.6;
+            word-wrap: break-word;
+        }
+
+        .controls {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 10px;
+        }
+
+        button {
+            padding: 12px;
+            border: none;
+            border-radius: 6px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+
+        .btn-clear { background: #ef4444; color: white; }
+        .btn-space { background: #3b82f6; color: white; }
+        .btn-delete { background: #64748b; color: white; }
+        button:hover { opacity: 0.8; }
+
+        .disclaimer {
+            font-size: 0.75rem;
+            color: #64748b;
+            text-align: center;
+            margin-top: 20px;
+            padding: 0 20px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="header">
+    <h1>ASL Flashcard Translator</h1>
+</div>
+
+<div class="main-container">
+    <div class="video-box">
+        <video id="input_video"></video>
+        <canvas id="output_canvas"></canvas>
+        <div class="gesture-badge" id="live-gesture">Detecting...</div>
+    </div>
+
+    <div class="output-box">
+        <div class="label">Text Output</div>
+        <div id="sentence-area"></div>
+        
+        <div class="controls">
+            <button class="btn-space" onclick="addSpace()">SPACE</button>
+            <button class="btn-delete" onclick="deleteWord()">DELETE</button>
+            <button class="btn-clear" onclick="clearText()">CLEAR ALL</button>
+        </div>
+
+        <div class="label" style="margin-top: 10px;">Supported Signs (From Image)</div>
+        <div style="font-size: 0.7rem; color: #94a3b8;">
+            NO, HELP, SHOW ME, QUESTION, THANK YOU, YOU'RE WELCOME, TISSUE, TOILET, STOP, ANSWER, SIT, STAND, WATER, PLEASE, WASH, YES, I LOVE YOU, FRIEND, ME TOO, DONE, PENCIL, NOW, HURT, WORK, I'M SORRY
+        </div>
+    </div>
+</div>
+
+<p class="disclaimer">
+    This system is intended for educational and assistive communication purposes only and does not replace professional ASL interpreters.
+</p>
+
+<script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    const gestureLabel = document.getElementById('live-gesture');
+    const sentenceArea = document.getElementById('sentence-area');
+
+    let currentSentence = [];
+    let lastAddedGesture = "";
+    let stableGesture = "";
+    let gestureTimer = null;
+    let startTime = 0;
+
+    // Movement History
+    let history = [];
+    const HISTORY_LIMIT = 10;
+
+    function onResults(results) {
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+            drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#2563eb', lineWidth: 4});
+            drawLandmarks(canvasCtx, landmarks, {color: '#f59e0b', lineWidth: 1, radius: 3});
+
+            const gesture = classifyGesture(landmarks);
+            updateGestureLogic(gesture);
+        } else {
+            gestureLabel.innerText = "No hand visible";
+            stableGesture = "";
+            startTime = 0;
+        }
+        canvasCtx.restore();
+    }
+
+    /**
+     * GESTURE CLASSIFICATION
+     * Based strictly on the visual flashcards provided.
+     */
+    function classifyGesture(lm) {
+        // Finger states: true = extended/open
+        const thumbUp = lm[4].y < lm[3].y && lm[4].y < lm[2].y;
+        const indexUp = lm[8].y < lm[6].y;
+        const middleUp = lm[12].y < lm[10].y;
+        const ringUp = lm[16].y < lm[14].y;
+        const pinkyUp = lm[20].y < lm[18].y;
+
+        // Distances for pinching/touching
+        const distIndexThumb = Math.hypot(lm[8].x - lm[4].x, lm[8].y - lm[4].y);
+        const distMiddleThumb = Math.hypot(lm[12].x - lm[4].x, lm[12].y - lm[4].y);
+        
+        // Track motion
+        history.push(lm[9]); // Middle finger MCP
+        if (history.length > HISTORY_LIMIT) history.shift();
+        const moveY = Math.abs(history[0].y - history[history.length-1].y);
+        const moveX = Math.abs(history[0].x - history[history.length-1].x);
+
+        // --- CLASSIFICATION LOGIC BASED ON IMAGE ---
+
+        // 1. NO: Index and middle close to thumb
+        if (indexUp && middleUp && !ringUp && !pinkyUp && distIndexThumb < 0.08) return "NO";
+
+        // 2. I LOVE YOU: Thumb, Index, Pinky extended
+        if (thumbUp && indexUp && !middleUp && !ringUp && pinkyUp) return "I LOVE YOU";
+
+        // 3. WATER: Index, Middle, Ring up (W shape)
+        if (!thumbUp && indexUp && middleUp && ringUp && !pinkyUp) return "WATER";
+
+        // 4. YES: Fist moving up/down (nodding)
+        if (!indexUp && !middleUp && !ringUp && !pinkyUp && moveY > 0.05) return "YES";
+
+        // 5. I'M SORRY: Fist moving in circle (simulated by X/Y motion)
+        if (!indexUp && !middleUp && !ringUp && !pinkyUp && moveX > 0.03 && moveY > 0.03) return "I'M SORRY";
+
+        // 6. STOP: Flat palm vertical
+        if (indexUp && middleUp && ringUp && pinkyUp && lm[8].y < lm[0].y) {
+            // Check if palm is facing camera
+            if (Math.abs(lm[4].x - lm[20].x) > 0.15) return "STOP";
+        }
+
+        // 7. THANK YOU / YOU'RE WELCOME: Flat palm moving from high to low
+        if (indexUp && middleUp && ringUp && pinkyUp && moveY > 0.06) return "THANK YOU";
+
+        // 8. HELP: Thumb up (Fist)
+        if (thumbUp && !indexUp && !middleUp && !ringUp && !pinkyUp) return "HELP";
+
+        // 9. NOW: Thumb and Pinky extended (Y shape)
+        if (thumbUp && !indexUp && !middleUp && !ringUp && pinkyUp) return "NOW";
+
+        // 10. QUESTION: Hooked index finger
+        if (lm[8].y > lm[7].y && lm[8].y < lm[5].y && !middleUp) return "QUESTION";
+
+        // 11. PENCIL: Index and Thumb pinching
+        if (distIndexThumb < 0.04 && !middleUp && !ringUp && !pinkyUp) return "PENCIL";
+
+        // 12. TOILET: Thumb between index and middle (fist-like)
+        if (!indexUp && !middleUp && !ringUp && !pinkyUp && lm[4].x > lm[8].x && lm[4].x < lm[12].x) return "TOILET";
+
+        // 13. PLEASE: Flat palm static mid-screen
+        if (indexUp && middleUp && ringUp && pinkyUp && lm[0].y > 0.5) return "PLEASE";
+
+        // 14. DONE: Flicking open (movement based)
+        if (indexUp && middleUp && ringUp && pinkyUp && moveX > 0.08) return "DONE";
+
+        // 15. HURT: Index pointing (Dominant hand part)
+        if (indexUp && !middleUp && !ringUp && !pinkyUp) return "HURT";
+
+        // 16. WORK: Fist facing down
+        if (!indexUp && !middleUp && !ringUp && !pinkyUp && lm[0].y < lm[9].y) return "WORK";
+
+        // 17. ME TOO: Y-shape moving sideways
+        if (thumbUp && pinkyUp && moveX > 0.05) return "ME TOO";
+
+        // 18. STAND: Index and Middle pointing down (V shape)
+        if (lm[8].y > lm[5].y && lm[12].y > lm[9].y && !ringUp) return "STAND";
+
+        // 19. SIT: Two fingers hooked (Simplified)
+        if (lm[8].y > lm[6].y && lm[12].y > lm[10].y && !ringUp) return "SIT";
+
+        // Simplified fallbacks for generic shapes in image
+        if (thumbUp && indexUp && !middleUp) return "SHOW ME";
+        if (indexUp && middleUp && !ringUp) return "ANSWER";
+        if (!thumbUp && pinkyUp) return "TISSUE";
+        if (distIndexThumb < 0.05 && middleUp) return "FRIEND";
+        if (!thumbUp && !indexUp && !middleUp && !ringUp && !pinkyUp) return "WASH";
+
+        return "";
+    }
+
+    function updateGestureLogic(gesture) {
+        if (!gesture) {
+            gestureLabel.innerText = "Scanning...";
+            startTime = 0;
+            return;
+        }
+
+        gestureLabel.innerText = gesture;
+
+        if (gesture === stableGesture) {
+            if (startTime === 0) startTime = Date.now();
+            let elapsed = Date.now() - startTime;
+
+            if (elapsed > 600 && gesture !== lastAddedGesture) {
+                currentSentence.push(gesture);
+                lastAddedGesture = gesture;
+                updateUI();
+                // Cooldown to prevent spam
+                startTime = Date.now() + 1000; 
+            }
+        } else {
+            stableGesture = gesture;
+            startTime = Date.now();
+        }
+    }
+
+    // UI Controls
+    function updateUI() { sentenceArea.innerText = currentSentence.join(" "); }
+    function addSpace() { currentSentence.push(" "); updateUI(); lastAddedGesture = ""; }
+    function deleteWord() { currentSentence.pop(); updateUI(); lastAddedGesture = ""; }
+    function clearText() { currentSentence = []; updateUI(); lastAddedGesture = ""; }
+
+    // Setup MediaPipe Camera
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.75, minTrackingConfidence: 0.75 });
+    hands.onResults(onResults);
+
+    const camera = new Camera(videoElement, {
+        onFrame: async () => { await hands.send({image: videoElement}); },
+        width: 640, height: 480
+    });
+    camera.start();
+</script>
+</body>
+</html>
